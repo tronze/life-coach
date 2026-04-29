@@ -1,0 +1,15 @@
+boto3==1.28.8
+cryptography==46.0.3
+Django==4.2.2
+django-auditlog==2.3.0
+django-cors-headers==4.9.0
+django-filter==23.2
+django-ses==3.5.0
+django-storages==1.14.2
+djangorestframework==3.14.0
+drf-spectacular==0.27.1
+sentry-sdk==2.50.0
+djangorestframework-simplejwt==5.5.1
+Pillow==10.1.0
+psycopg2-binary==2.9.11
+gunicorn==23.0.0
