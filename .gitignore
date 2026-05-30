@@ -2,18 +2,26 @@
 .DS_Store
 ._*
 
-# Editors
+# Editors / IDE
 .idea/
 .vscode/
+*.iml
 *.swp
 *.swo
 
-# Environment files
+# Environment / secrets
 .env
 .env.*
 !.env.example
+local.properties
 
-# Python
+# Logs / runtime
+*.log
+*.pid
+*.seed
+*.local
+
+# Python / Django
 __pycache__/
 *.py[cod]
 *$py.class
@@ -23,34 +31,48 @@ venv/
 env/
 ENV/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .coverage
 htmlcov/
-
-# Django
+coverage/
 backend/db.sqlite3
 backend/db.sqlite3-journal
 backend/staticfiles/
 backend/media/
-backend/.venv/
-*.log
 
 # Node / Vite
-frontend/node_modules/
-frontend/dist/
-frontend/.vite/
+node_modules/
+dist/
+.vite/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
-# Test and coverage outputs
-coverage/
-frontend/coverage/
+# Android / Gradle
+.gradle/
+.kotlin/
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.hprof
 
-# Local runtime files
-*.pid
-*.seed
-*.local
+# Android generated web assets
+android/app/src/main/assets/assets/
+android/app/src/main/assets/index.html
+android2/app/src/main/assets/assets/
+android2/app/src/main/assets/index.html
+
+# Generated reports / exports
+report_output/
+Stress Recovery Monitoring Logic Report Ko.pdf
 
 # Temporary files
 tmp/

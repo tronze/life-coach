@@ -7,6 +7,15 @@ const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 });
 
+export function clearAuthTokens() {
+  localStorage.removeItem('lifecoach_access');
+  localStorage.removeItem('lifecoach_refresh');
+}
+
+export function notifyLogout() {
+  window.dispatchEvent(new Event('lifecoach:logout'));
+}
+
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('lifecoach_access');
   if (token) {
@@ -23,13 +32,21 @@ api.interceptors.response.use(
     }
     const refresh = localStorage.getItem('lifecoach_refresh');
     if (!refresh || error.config._retry) {
+      clearAuthTokens();
+      notifyLogout();
       throw error;
     }
     error.config._retry = true;
-    const response = await axios.post(`${API_BASE_URL}/auth/token/refresh/`, { refresh });
-    localStorage.setItem('lifecoach_access', response.data.access);
-    error.config.headers.Authorization = `Bearer ${response.data.access}`;
-    return api(error.config);
+    try {
+      const response = await axios.post(`${API_BASE_URL}/auth/token/refresh/`, { refresh });
+      localStorage.setItem('lifecoach_access', response.data.access);
+      error.config.headers.Authorization = `Bearer ${response.data.access}`;
+      return api(error.config);
+    } catch (refreshError) {
+      clearAuthTokens();
+      notifyLogout();
+      throw refreshError;
+    }
   },
 );
 

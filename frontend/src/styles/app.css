@@ -45,6 +45,13 @@ button {
   padding-bottom: 28px;
 }
 
+.loading-screen {
+  min-height: 50vh;
+  display: grid;
+  place-items: center;
+  color: #66706a;
+}
+
 .page-header {
   margin-bottom: 20px;
 }
@@ -218,8 +225,27 @@ textarea {
   padding-top: 4px;
 }
 
+.home-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .home-hero .page-header {
   margin-bottom: 0;
+}
+
+.logout-button {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  color: #66706a;
+  background: #edf0ea;
 }
 
 .home-section-header {

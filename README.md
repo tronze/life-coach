@@ -6,6 +6,7 @@ LifeCoach is a mobile-first coaching service that uses AI chat to understand a u
 
 - `backend/`: Django 4.2 + DRF API
 - `frontend/`: Vite + React mobile web app
+- `android/`: Native Android Health Connect client
 
 ## Backend
 
@@ -36,6 +37,10 @@ nvm use 20.19.4
 yarn install
 yarn dev
 ```
+
+## Android
+
+Open `android/` in Android Studio and run the `app` configuration on a physical Android device. The Android app is a native Jetpack Compose app inspired by the existing frontend/backend behavior. Authentication and Django API communication are removed; schedules and chat history are stored locally on-device. The only remote call left is the OpenAI API used by the coach chat.
 
 ## MCP Guidance
 

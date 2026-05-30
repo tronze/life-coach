@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BatteryMedium, Coffee, HeartPulse, MessageCircle, Sparkles } from 'lucide-react';
+import { BatteryMedium, Coffee, HeartPulse, LogOut, MessageCircle, Sparkles } from 'lucide-react';
 import Header from '../components/Header.jsx';
 import SwipeTodoItem from '../components/SwipeTodoItem.jsx';
 import { getHealthInsights, getTodaySchedules, updateTodoStatus } from '../api/lifecoach';
+import { useAuth } from '../auth/AuthContext.jsx';
 import { sortTodos } from '../utils/schedules';
 
 function translateRecommendation(text) {
@@ -66,6 +67,7 @@ function buildCoachCards(today, healthInsight) {
 
 export default function HomePage() {
   const navigate = useNavigate();
+  const { logout } = useAuth();
   const [today, setToday] = useState({ todos: [], events: [] });
   const [healthInsight, setHealthInsight] = useState(null);
 
@@ -89,7 +91,12 @@ export default function HomePage() {
   return (
     <section className="home-page">
       <div className="home-hero">
-        <Header title="LifeCoach" subtitle="오늘 할 일을 단순하게 정리해요." />
+        <div className="home-title-row">
+          <Header title="LifeCoach" subtitle="오늘 할 일을 단순하게 정리해요." />
+          <button className="logout-button" onClick={logout} type="button" aria-label="로그아웃">
+            <LogOut size={18} />
+          </button>
+        </div>
         <button className="chat-input-button" onClick={() => navigate('/chat')} type="button">
           <MessageCircle size={20} />
           <span>LifeCoach에게 무엇이든 물어보기...</span>

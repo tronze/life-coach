@@ -1,4 +1,4 @@
-import api from './client';
+import api, { clearAuthTokens, notifyLogout } from './client';
 
 export async function register(payload) {
   const response = await api.post('/auth/register/', payload);
@@ -18,6 +18,6 @@ export async function getMe() {
 }
 
 export function logout() {
-  localStorage.removeItem('lifecoach_access');
-  localStorage.removeItem('lifecoach_refresh');
+  clearAuthTokens();
+  notifyLogout();
 }

@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { login, register } from '../api/auth';
+import { useAuth } from '../auth/AuthContext.jsx';
 
 export default function AuthPage() {
   const navigate = useNavigate();
+  const { refreshUser } = useAuth();
   const [mode, setMode] = useState('login');
   const [form, setForm] = useState({ email: '', password: '', name: '' });
   const [error, setError] = useState('');
@@ -16,6 +18,7 @@ export default function AuthPage() {
         await register(form);
       }
       await login(form.email, form.password);
+      await refreshUser();
       navigate(mode === 'register' ? '/onboarding' : '/', { replace: true });
     } catch (err) {
       setError(err.response?.data?.detail || '이메일과 비밀번호를 확인해 주세요.');
