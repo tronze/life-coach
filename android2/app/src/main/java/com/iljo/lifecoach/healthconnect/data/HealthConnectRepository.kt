@@ -15,6 +15,7 @@ import kotlin.reflect.KClass
 
 class HealthConnectRepository(private val context: Context) {
     private val client: HealthConnectClient by lazy { HealthConnectClient.getOrCreate(context) }
+    private var healthDataStatuses: List<HealthDataStatus> = emptyList()
 
     fun availability(): HealthConnectAvailability {
         return when (HealthConnectClient.getSdkStatus(context, HEALTH_CONNECT_PROVIDER_PACKAGE)) {
@@ -34,6 +35,11 @@ class HealthConnectRepository(private val context: Context) {
     }
 
     suspend fun loadStatuses(range: Duration = Duration.ofDays(30)): List<HealthDataStatus> {
+        initializeHealthData()
+        if (healthDataStatuses.isNotEmpty()) {
+            return healthDataStatuses
+        }
+
         if (availability() != HealthConnectAvailability.Available) {
             return HealthConnectCatalog.readers.map {
                 HealthDataStatus(
@@ -53,6 +59,10 @@ class HealthConnectRepository(private val context: Context) {
                 readStatus(reader, range)
             }
         }
+    }
+
+    fun initializeHealthData() {
+        healthDataStatuses = HealthDataSnapshotFactory.statuses()
     }
 
     private suspend fun readStatus(

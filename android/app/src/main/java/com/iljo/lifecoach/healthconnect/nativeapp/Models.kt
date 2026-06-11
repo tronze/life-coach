@@ -1,6 +1,7 @@
 package com.iljo.lifecoach.healthconnect.nativeapp
 
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 
 enum class TodoStatus(val label: String) {
@@ -28,7 +29,24 @@ data class ScheduleItem(
 data class ChatMessage(
     val id: Long,
     val role: String,
-    val content: String
+    val content: String,
+    val mapAction: MapActionCard? = null
+)
+
+data class MapActionCard(
+    val title: String,
+    val subtitle: String,
+    val query: String,
+    val webUrl: String,
+    val actionLabel: String,
+    val departureTimeLabel: String? = null,
+    val origin: String? = null,
+    val destination: String? = null,
+    val targetTimeMillis: Long? = null,
+    val targetTimeLabel: String? = null,
+    val durationLabel: String? = null,
+    val recommendedDepartureLabel: String? = null,
+    val estimateSource: String? = null
 )
 
 data class UserInsight(
@@ -44,6 +62,47 @@ data class AiSuggestion(
     val prompt: String
 )
 
+data class AdInterest(
+    val id: String,
+    val label: String,
+    val source: String,
+    val createdAt: Long
+)
+
+data class PendingAdInterestCandidate(
+    val id: String,
+    val label: String,
+    val reason: String,
+    val confidence: Double,
+    val sourceMessageIds: List<Long>,
+    val createdAt: Long
+)
+
+data class AdInterestProfile(
+    val enabled: Boolean = false,
+    val allowChatDerivedInterests: Boolean = false,
+    val interests: List<AdInterest> = emptyList(),
+    val rejectedCandidates: List<String> = emptyList(),
+    val updatedAt: Long = 0L
+)
+
+enum class AdDeliveryDecision(val label: String) {
+    Sent("전송"),
+    Held("보류")
+}
+
+data class AdDeliveryAttemptLog(
+    val id: Long,
+    val attemptedAt: LocalDateTime,
+    val placement: String,
+    val campaign: String,
+    val decision: AdDeliveryDecision,
+    val stressScore: Int,
+    val recoveryRiskLabel: String,
+    val modelSource: String,
+    val reason: String
+)
+
 data class DailyHealthPoint(
     val date: LocalDate,
     val stressScore: Int,
@@ -52,6 +111,30 @@ data class DailyHealthPoint(
     val restingHeartRate: Double? = null,
     val hrv: Double? = null,
     val sleepHours: Double? = null
+)
+
+enum class RecoveryRiskLevel(val label: String) {
+    Low("낮음"),
+    Medium("주의"),
+    High("높음")
+}
+
+enum class CoachingPriority(val label: String) {
+    Sleep("수면 회복"),
+    Schedule("일정 조정"),
+    Breathing("호흡·이완"),
+    Activity("활동 강도")
+}
+
+data class RecoveryPrediction(
+    val level: RecoveryRiskLevel = RecoveryRiskLevel.Low,
+    val score: Int = 0,
+    val nonEssentialNotificationHold: Boolean = false,
+    val priority: CoachingPriority = CoachingPriority.Sleep,
+    val message: String = "충분한 데이터가 쌓이면 내일 회복 위험도를 예측합니다.",
+    val drivers: List<String> = emptyList(),
+    val modelSource: String = "baseline",
+    val featureDays: Int = 0
 )
 
 data class StressSignals(

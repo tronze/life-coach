@@ -11,6 +11,11 @@ import java.time.LocalTime
 
 class LocalLifeCoachStore(context: Context) {
     private val prefs = context.getSharedPreferences("lifecoach_local", Context.MODE_PRIVATE)
+
+    init {
+        resetDemoData()
+    }
+
     private val _schedules = MutableStateFlow(loadSchedules())
     val schedules: StateFlow<List<ScheduleItem>> = _schedules.asStateFlow()
 
@@ -19,6 +24,12 @@ class LocalLifeCoachStore(context: Context) {
 
     private val _userInsight = MutableStateFlow(loadUserInsight())
     val userInsight: StateFlow<UserInsight> = _userInsight.asStateFlow()
+
+    private val _adInterestProfile = MutableStateFlow(loadAdInterestProfile())
+    val adInterestProfile: StateFlow<AdInterestProfile> = _adInterestProfile.asStateFlow()
+
+    private val _pendingAdInterestCandidates = MutableStateFlow(loadPendingAdInterestCandidates())
+    val pendingAdInterestCandidates: StateFlow<List<PendingAdInterestCandidate>> = _pendingAdInterestCandidates.asStateFlow()
 
     fun addSchedule(
         title: String,
@@ -50,11 +61,12 @@ class LocalLifeCoachStore(context: Context) {
         saveSchedules(_schedules.value.map { item -> if (item.id == id) item.copy(todoStatus = status) else item })
     }
 
-    fun addMessage(role: String, content: String) {
+    fun addMessage(role: String, content: String, mapAction: MapActionCard? = null) {
         val next = _messages.value + ChatMessage(
-            id = (System.currentTimeMillis() * 1000) + _messages.value.size,
+            id = (DemoPersonaData.nowMillis * 1000) + _messages.value.size,
             role = role,
-            content = content
+            content = content,
+            mapAction = mapAction
         )
         saveMessages(next)
     }
@@ -64,7 +76,101 @@ class LocalLifeCoachStore(context: Context) {
         prefs.edit().putString(KEY_USER_INSIGHT, insight.toJson().toString()).apply()
     }
 
-    private fun nextId(): Long = (System.currentTimeMillis() * 1000) + _schedules.value.size
+    fun setAdPersonalizationEnabled(enabled: Boolean) {
+        val current = _adInterestProfile.value
+        val next = current.copy(
+            enabled = enabled,
+            allowChatDerivedInterests = if (enabled) current.allowChatDerivedInterests else false,
+            updatedAt = DemoPersonaData.nowMillis
+        )
+        saveAdInterestProfile(next)
+        if (!enabled) savePendingAdInterestCandidates(emptyList())
+    }
+
+    fun setAllowChatDerivedInterests(allowed: Boolean) {
+        val current = _adInterestProfile.value
+        val next = current.copy(
+            allowChatDerivedInterests = current.enabled && allowed,
+            updatedAt = DemoPersonaData.nowMillis
+        )
+        saveAdInterestProfile(next)
+        if (!next.allowChatDerivedInterests) savePendingAdInterestCandidates(emptyList())
+    }
+
+    fun saveAdInterestCandidates(candidates: List<PendingAdInterestCandidate>) {
+        val profile = _adInterestProfile.value
+        val existingIds = profile.interests.map { it.id }.toSet()
+        val rejectedIds = profile.rejectedCandidates.toSet()
+        savePendingAdInterestCandidates(
+            candidates
+                .filter { candidate -> candidate.id !in existingIds && candidate.id !in rejectedIds }
+                .distinctBy { it.id }
+                .take(6)
+        )
+    }
+
+    fun approveAdInterestCandidate(id: String) {
+        val candidate = _pendingAdInterestCandidates.value.firstOrNull { it.id == id } ?: return
+        val profile = _adInterestProfile.value
+        if (!profile.enabled || profile.interests.any { it.id == id }) return
+        saveAdInterestProfile(
+            profile.copy(
+                interests = profile.interests + AdInterest(
+                    id = candidate.id,
+                    label = candidate.label,
+                    source = "chat_confirmed",
+                    createdAt = DemoPersonaData.nowMillis
+                ),
+                updatedAt = DemoPersonaData.nowMillis
+            )
+        )
+        savePendingAdInterestCandidates(_pendingAdInterestCandidates.value.filterNot { it.id == id })
+    }
+
+    fun rejectAdInterestCandidate(id: String) {
+        val profile = _adInterestProfile.value
+        saveAdInterestProfile(
+            profile.copy(
+                rejectedCandidates = (profile.rejectedCandidates + id).distinct(),
+                updatedAt = DemoPersonaData.nowMillis
+            )
+        )
+        savePendingAdInterestCandidates(_pendingAdInterestCandidates.value.filterNot { it.id == id })
+    }
+
+    fun removeAdInterest(id: String) {
+        val profile = _adInterestProfile.value
+        saveAdInterestProfile(
+            profile.copy(
+                interests = profile.interests.filterNot { it.id == id },
+                updatedAt = DemoPersonaData.nowMillis
+            )
+        )
+    }
+
+    fun clearAdInterests() {
+        val profile = _adInterestProfile.value
+        saveAdInterestProfile(
+            profile.copy(
+                interests = emptyList(),
+                rejectedCandidates = emptyList(),
+                updatedAt = DemoPersonaData.nowMillis
+            )
+        )
+        savePendingAdInterestCandidates(emptyList())
+    }
+
+    private fun nextId(): Long = (DemoPersonaData.nowMillis * 1000) + _schedules.value.size
+
+    private fun resetDemoData() {
+        prefs.edit()
+            .putString(KEY_SCHEDULES, JSONArray(seedSchedules().map { it.toJson() }).toString())
+            .putString(KEY_MESSAGES, JSONArray(seedMessages().map { it.toJson() }).toString())
+            .putString(KEY_USER_INSIGHT, DemoPersonaData.userInsight.toJson().toString())
+            .putString(KEY_AD_INTEREST_PROFILE, DemoPersonaData.adInterestProfile.toJson().toString())
+            .putString(KEY_PENDING_AD_INTERESTS, JSONArray().toString())
+            .apply()
+    }
 
     private fun loadSchedules(): List<ScheduleItem> {
         val raw = prefs.getString(KEY_SCHEDULES, null) ?: return seedSchedules()
@@ -89,16 +195,19 @@ class LocalLifeCoachStore(context: Context) {
     }
 
     private fun loadMessages(): List<ChatMessage> {
-        val raw = prefs.getString(KEY_MESSAGES, null) ?: return listOf(
-            ChatMessage(1, "assistant", "안녕하세요. LifeCoach입니다. 오늘 일정, 스트레스, 회복 루틴을 같이 정리해 볼게요.")
-        )
+        val raw = prefs.getString(KEY_MESSAGES, null) ?: return seedMessages()
         return runCatching {
             val array = JSONArray(raw)
             List(array.length()) { index ->
                 val item = array.getJSONObject(index)
-                ChatMessage(item.getLong("id"), item.getString("role"), item.getString("content"))
+                ChatMessage(
+                    id = item.getLong("id"),
+                    role = item.getString("role"),
+                    content = item.getString("content"),
+                    mapAction = item.optJSONObject("mapAction")?.toMapActionCard()
+                )
             }
-        }.getOrElse { emptyList() }
+        }.getOrElse { seedMessages() }
     }
 
     private fun loadUserInsight(): UserInsight {
@@ -115,10 +224,41 @@ class LocalLifeCoachStore(context: Context) {
         }.getOrDefault(UserInsight())
     }
 
-    private fun seedSchedules(): List<ScheduleItem> = listOf(
-        ScheduleItem(1, "물 마시기", startDate = LocalDate.now(), memo = "집중 블록 사이에 수분 보충"),
-        ScheduleItem(2, "5분 호흡 휴식", startDate = LocalDate.now(), memo = "긴장도가 올라오면 먼저 실행")
-    )
+    private fun loadAdInterestProfile(): AdInterestProfile {
+        val raw = prefs.getString(KEY_AD_INTEREST_PROFILE, null) ?: return AdInterestProfile()
+        return runCatching {
+            val item = JSONObject(raw)
+            AdInterestProfile(
+                enabled = item.optBoolean("enabled"),
+                allowChatDerivedInterests = item.optBoolean("allowChatDerivedInterests"),
+                interests = item.optJSONArray("interests").toAdInterestList(),
+                rejectedCandidates = item.optJSONArray("rejectedCandidates").toStringList(),
+                updatedAt = item.optLong("updatedAt")
+            )
+        }.getOrDefault(AdInterestProfile())
+    }
+
+    private fun loadPendingAdInterestCandidates(): List<PendingAdInterestCandidate> {
+        val raw = prefs.getString(KEY_PENDING_AD_INTERESTS, null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            List(array.length()) { index ->
+                val item = array.getJSONObject(index)
+                PendingAdInterestCandidate(
+                    id = item.getString("id"),
+                    label = item.getString("label"),
+                    reason = item.optString("reason"),
+                    confidence = item.optDouble("confidence"),
+                    sourceMessageIds = item.optJSONArray("sourceMessageIds").toLongList(),
+                    createdAt = item.optLong("createdAt")
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun seedSchedules(): List<ScheduleItem> = DemoPersonaData.schedules
+
+    private fun seedMessages(): List<ChatMessage> = DemoPersonaData.messages
 
     private fun saveSchedules(items: List<ScheduleItem>) {
         _schedules.value = items
@@ -128,6 +268,16 @@ class LocalLifeCoachStore(context: Context) {
     private fun saveMessages(items: List<ChatMessage>) {
         _messages.value = items
         prefs.edit().putString(KEY_MESSAGES, JSONArray(items.map { it.toJson() }).toString()).apply()
+    }
+
+    private fun saveAdInterestProfile(profile: AdInterestProfile) {
+        _adInterestProfile.value = profile
+        prefs.edit().putString(KEY_AD_INTEREST_PROFILE, profile.toJson().toString()).apply()
+    }
+
+    private fun savePendingAdInterestCandidates(candidates: List<PendingAdInterestCandidate>) {
+        _pendingAdInterestCandidates.value = candidates
+        prefs.edit().putString(KEY_PENDING_AD_INTERESTS, JSONArray(candidates.map { it.toJson() }).toString()).apply()
     }
 
     private fun ScheduleItem.toJson(): JSONObject = JSONObject()
@@ -146,6 +296,7 @@ class LocalLifeCoachStore(context: Context) {
         .put("id", id)
         .put("role", role)
         .put("content", content)
+        .put("mapAction", mapAction?.toJson())
 
     private fun UserInsight.toJson(): JSONObject = JSONObject()
         .put("summary", summary)
@@ -154,14 +305,86 @@ class LocalLifeCoachStore(context: Context) {
         .put("avoidances", JSONArray(avoidances))
         .put("updatedAt", updatedAt)
 
+    private fun AdInterestProfile.toJson(): JSONObject = JSONObject()
+        .put("enabled", enabled)
+        .put("allowChatDerivedInterests", allowChatDerivedInterests)
+        .put("interests", JSONArray(interests.map { it.toJson() }))
+        .put("rejectedCandidates", JSONArray(rejectedCandidates))
+        .put("updatedAt", updatedAt)
+
+    private fun AdInterest.toJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("label", label)
+        .put("source", source)
+        .put("createdAt", createdAt)
+
+    private fun PendingAdInterestCandidate.toJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("label", label)
+        .put("reason", reason)
+        .put("confidence", confidence)
+        .put("sourceMessageIds", JSONArray(sourceMessageIds))
+        .put("createdAt", createdAt)
+
+    private fun MapActionCard.toJson(): JSONObject = JSONObject()
+        .put("title", title)
+        .put("subtitle", subtitle)
+        .put("query", query)
+        .put("webUrl", webUrl)
+        .put("actionLabel", actionLabel)
+        .put("departureTimeLabel", departureTimeLabel)
+        .put("origin", origin)
+        .put("destination", destination)
+        .put("targetTimeMillis", targetTimeMillis)
+        .put("targetTimeLabel", targetTimeLabel)
+        .put("durationLabel", durationLabel)
+        .put("recommendedDepartureLabel", recommendedDepartureLabel)
+        .put("estimateSource", estimateSource)
+
+    private fun JSONObject.toMapActionCard(): MapActionCard = MapActionCard(
+        title = optString("title"),
+        subtitle = optString("subtitle"),
+        query = optString("query"),
+        webUrl = optString("webUrl"),
+        actionLabel = optString("actionLabel"),
+        departureTimeLabel = optString("departureTimeLabel").takeIf { it.isNotBlank() },
+        origin = optString("origin").takeIf { it.isNotBlank() },
+        destination = optString("destination").takeIf { it.isNotBlank() },
+        targetTimeMillis = optLong("targetTimeMillis").takeIf { it > 0L },
+        targetTimeLabel = optString("targetTimeLabel").takeIf { it.isNotBlank() },
+        durationLabel = optString("durationLabel").takeIf { it.isNotBlank() },
+        recommendedDepartureLabel = optString("recommendedDepartureLabel").takeIf { it.isNotBlank() },
+        estimateSource = optString("estimateSource").takeIf { it.isNotBlank() }
+    )
+
     private fun JSONArray?.toStringList(): List<String> {
         if (this == null) return emptyList()
         return List(length()) { index -> optString(index) }.filter { it.isNotBlank() }
+    }
+
+    private fun JSONArray?.toLongList(): List<Long> {
+        if (this == null) return emptyList()
+        return List(length()) { index -> optLong(index) }.filter { it > 0L }
+    }
+
+    private fun JSONArray?.toAdInterestList(): List<AdInterest> {
+        if (this == null) return emptyList()
+        return List(length()) { index ->
+            val item = getJSONObject(index)
+            AdInterest(
+                id = item.getString("id"),
+                label = item.getString("label"),
+                source = item.optString("source", "manual"),
+                createdAt = item.optLong("createdAt")
+            )
+        }
     }
 
     companion object {
         private const val KEY_SCHEDULES = "schedules"
         private const val KEY_MESSAGES = "messages"
         private const val KEY_USER_INSIGHT = "user_insight"
+        private const val KEY_AD_INTEREST_PROFILE = "ad_interest_profile"
+        private const val KEY_PENDING_AD_INTERESTS = "pending_ad_interests"
     }
 }

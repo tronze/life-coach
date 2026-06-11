@@ -10,7 +10,6 @@ import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import java.time.Duration
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -29,12 +28,13 @@ class StressHealthRepository(private val context: Context) {
     }
 
     suspend fun readSignals(days: Long = 7): StressSignals {
+        if (USE_DEMO_HEALTH_DATA) return DemoPersonaData.stressSignals(days)
         if (!isAvailable()) {
             return StressSignals(missingPermissions = permissions.toList())
         }
         val granted = client.permissionController.getGrantedPermissions()
         val missing = permissions.filterNot { it in granted }
-        val now = Instant.now()
+        val now = DemoPersonaData.nowInstant
         val start = now.minus(Duration.ofDays(days))
 
         val heartRates = if (HealthPermission.getReadPermission(HeartRateRecord::class) in granted) {
@@ -106,10 +106,11 @@ class StressHealthRepository(private val context: Context) {
     }
 
     suspend fun readDailyHealthWindow(days: Long = 14): List<DailyHealthPoint> {
+        if (USE_DEMO_HEALTH_DATA) return DemoPersonaData.recentHealth(days)
         if (!isAvailable()) return emptyList()
         val granted = client.permissionController.getGrantedPermissions()
         val zone = ZoneId.systemDefault()
-        val endDate = LocalDate.now(zone)
+        val endDate = DemoPersonaData.today
         val startDate = endDate.minusDays(days - 1)
         val start = startDate.atStartOfDay(zone).toInstant()
         val end = endDate.plusDays(1).atStartOfDay(zone).toInstant()
@@ -208,4 +209,8 @@ class StressHealthRepository(private val context: Context) {
     }
 
     private fun List<Double>.averageOrNull(): Double? = if (isEmpty()) null else average()
+
+    companion object {
+        private const val USE_DEMO_HEALTH_DATA = true
+    }
 }

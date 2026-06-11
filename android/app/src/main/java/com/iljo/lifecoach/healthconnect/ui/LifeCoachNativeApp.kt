@@ -1,6 +1,9 @@
 package com.iljo.lifecoach.healthconnect.ui
 
 import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -27,11 +30,14 @@ import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -46,6 +52,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -69,10 +77,20 @@ import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.iljo.lifecoach.healthconnect.nativeapp.AdInterestProfile
+import com.iljo.lifecoach.healthconnect.nativeapp.AdDeliveryAttemptLog
+import com.iljo.lifecoach.healthconnect.nativeapp.AdDeliveryDecision
 import com.iljo.lifecoach.healthconnect.nativeapp.ChatMessage
 import com.iljo.lifecoach.healthconnect.nativeapp.AiSuggestion
+import com.iljo.lifecoach.healthconnect.nativeapp.DemoPersonaData
+import com.iljo.lifecoach.healthconnect.nativeapp.GoogleDirectionsClient
 import com.iljo.lifecoach.healthconnect.nativeapp.LocalLifeCoachStore
+import com.iljo.lifecoach.healthconnect.nativeapp.MapChatActionFactory
+import com.iljo.lifecoach.healthconnect.nativeapp.MapActionCard
 import com.iljo.lifecoach.healthconnect.nativeapp.OpenAiCoachClient
+import com.iljo.lifecoach.healthconnect.nativeapp.PendingAdInterestCandidate
+import com.iljo.lifecoach.healthconnect.nativeapp.RecoveryPrediction
+import com.iljo.lifecoach.healthconnect.nativeapp.RecoveryRiskPredictor
 import com.iljo.lifecoach.healthconnect.nativeapp.ScheduleItem
 import com.iljo.lifecoach.healthconnect.nativeapp.StressAnalysis
 import com.iljo.lifecoach.healthconnect.nativeapp.StressHealthRepository
@@ -91,7 +109,8 @@ private enum class Tab(val label: String, val icon: ImageVector) {
     Home("홈", Icons.Outlined.Home),
     Schedule("일정", Icons.Outlined.CalendarMonth),
     Health("스트레스", Icons.Outlined.Favorite),
-    Chat("코치", Icons.AutoMirrored.Outlined.Chat)
+    Chat("코치", Icons.AutoMirrored.Outlined.Chat),
+    Ads("광고", Icons.Outlined.Campaign)
 }
 
 private sealed interface ScheduleRoute {
@@ -105,10 +124,15 @@ class LifeCoachViewModel(application: Application) : AndroidViewModel(applicatio
     private val store = LocalLifeCoachStore(application)
     private val healthRepository = StressHealthRepository(application)
     private val openAi = OpenAiCoachClient()
+    private val directionsClient = GoogleDirectionsClient()
+    private val recoveryPredictor = RecoveryRiskPredictor(application)
 
     val schedules: StateFlow<List<ScheduleItem>> = store.schedules
     val messages: StateFlow<List<ChatMessage>> = store.messages
     val userInsight = store.userInsight
+    val adInterestProfile = store.adInterestProfile
+    val pendingAdInterestCandidates = store.pendingAdInterestCandidates
+    val adDeliveryLogs: List<AdDeliveryAttemptLog> = DemoPersonaData.adDeliveryLogs
     var stressSignals by mutableStateOf(StressSignals())
         private set
     var stressLoading by mutableStateOf(false)
@@ -126,6 +150,10 @@ class LifeCoachViewModel(application: Application) : AndroidViewModel(applicatio
     var scheduleSuggestions by mutableStateOf<List<AiSuggestion>>(emptyList())
         private set
     var healthMessage by mutableStateOf("")
+        private set
+    var adInterestLoading by mutableStateOf(false)
+        private set
+    var recoveryPrediction by mutableStateOf(RecoveryPrediction())
         private set
 
     val healthPermissions: Set<String> = healthRepository.permissions
@@ -151,11 +179,12 @@ class LifeCoachViewModel(application: Application) : AndroidViewModel(applicatio
 
     suspend fun refreshManagementSuggestions() {
         managementLoading = true
-        val today = LocalDate.now()
+        val today = DemoPersonaData.today
         val scheduleWindow = schedules.value.filter { item ->
             !item.endDate.isBefore(today.minusDays(14)) && !item.startDate.isAfter(today.plusDays(14))
         }
         val healthWindow = runCatching { healthRepository.readDailyHealthWindow(14) }.getOrDefault(emptyList())
+        recoveryPrediction = recoveryPredictor.predict(healthWindow, scheduleWindow, today)
         managementSuggestions = openAi.managementSuggestions(scheduleWindow, healthWindow, analyzeStress(stressSignals), userInsight.value)
         managementLoading = false
     }
@@ -191,14 +220,50 @@ class LifeCoachViewModel(application: Application) : AndroidViewModel(applicatio
         store.updateTodoStatus(id, status)
     }
 
+    fun setAdPersonalizationEnabled(enabled: Boolean) {
+        store.setAdPersonalizationEnabled(enabled)
+    }
+
+    fun setAllowChatDerivedInterests(allowed: Boolean) {
+        store.setAllowChatDerivedInterests(allowed)
+    }
+
+    suspend fun refreshAdInterestCandidates() {
+        val profile = adInterestProfile.value
+        if (!profile.enabled || !profile.allowChatDerivedInterests) return
+        adInterestLoading = true
+        val candidates = openAi.adInterestCandidates(messages.value, profile)
+        store.saveAdInterestCandidates(candidates)
+        adInterestLoading = false
+    }
+
+    fun approveAdInterestCandidate(id: String) {
+        store.approveAdInterestCandidate(id)
+    }
+
+    fun rejectAdInterestCandidate(id: String) {
+        store.rejectAdInterestCandidate(id)
+    }
+
+    fun removeAdInterest(id: String) {
+        store.removeAdInterest(id)
+    }
+
+    fun clearAdInterests() {
+        store.clearAdInterests()
+    }
+
     suspend fun sendChat(text: String) {
         if (text.isBlank()) return
         store.addMessage("user", text)
         chatLoading = true
         val reply = openAi.send(text, schedules.value, analyzeStress(stressSignals), userInsight.value)
-        store.addMessage("assistant", reply)
+        val mapAction = MapChatActionFactory.fromUserMessage(text, schedules.value)
+            ?.let { action -> directionsClient.enrich(action) }
+        store.addMessage("assistant", reply, mapAction)
         val updatedInsight = openAi.updateUserInsight(messages.value, userInsight.value)
         store.updateUserInsight(updatedInsight)
+        refreshAdInterestCandidates()
         chatLoading = false
     }
 
@@ -212,6 +277,8 @@ fun LifeCoachNativeApp(viewModel: LifeCoachViewModel = viewModel()) {
     var selectedTab by remember { mutableStateOf(Tab.Home) }
     val schedules by viewModel.schedules.collectAsState()
     val messages by viewModel.messages.collectAsState()
+    val adInterestProfile by viewModel.adInterestProfile.collectAsState()
+    val pendingAdInterestCandidates by viewModel.pendingAdInterestCandidates.collectAsState()
     val scope = rememberCoroutineScope()
     val permissionLauncher = rememberLauncherForActivityResult(
         PermissionController.createRequestPermissionResultContract()
@@ -265,6 +332,7 @@ fun LifeCoachNativeApp(viewModel: LifeCoachViewModel = viewModel()) {
             Tab.Health -> StressScreen(
                 signals = viewModel.stressSignals,
                 analysis = analyzeStress(viewModel.stressSignals),
+                recoveryPrediction = viewModel.recoveryPrediction,
                 loading = viewModel.stressLoading,
                 managementSuggestions = viewModel.managementSuggestions,
                 managementLoading = viewModel.managementLoading,
@@ -279,6 +347,20 @@ fun LifeCoachNativeApp(viewModel: LifeCoachViewModel = viewModel()) {
                 messages = messages,
                 loading = viewModel.chatLoading,
                 onSend = { text -> scope.launch { viewModel.sendChat(text) } },
+                modifier = Modifier.padding(padding)
+            )
+            Tab.Ads -> AdSettingsScreen(
+                profile = adInterestProfile,
+                candidates = pendingAdInterestCandidates,
+                logs = viewModel.adDeliveryLogs,
+                loading = viewModel.adInterestLoading,
+                onSetEnabled = viewModel::setAdPersonalizationEnabled,
+                onSetChatDerived = viewModel::setAllowChatDerivedInterests,
+                onRefreshCandidates = { scope.launch { viewModel.refreshAdInterestCandidates() } },
+                onApproveCandidate = viewModel::approveAdInterestCandidate,
+                onRejectCandidate = viewModel::rejectAdInterestCandidate,
+                onRemoveInterest = viewModel::removeAdInterest,
+                onClear = viewModel::clearAdInterests,
                 modifier = Modifier.padding(padding)
             )
         }
@@ -312,7 +394,7 @@ private fun HomeScreen(
     onStatus: (Long, TodoStatus) -> Unit,
     modifier: Modifier
 ) {
-    val today = schedules.filter { it.isOnDate(LocalDate.now()) }
+    val today = schedules.filter { it.isOnDate(DemoPersonaData.today) }
     Screen("LifeCoach", "오늘 할 일과 회복 리듬을 단순하게 정리해요.", modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Button(onClick = onAskCoach, modifier = Modifier.fillMaxWidth()) {
@@ -346,8 +428,8 @@ private fun ScheduleHost(
     modifier: Modifier
 ) {
     var route by remember { mutableStateOf<ScheduleRoute>(ScheduleRoute.Calendar) }
-    var selectedDate by remember { mutableStateOf(LocalDate.now()) }
-    var visibleMonth by remember { mutableStateOf(YearMonth.now()) }
+    var selectedDate by remember { mutableStateOf(DemoPersonaData.today) }
+    var visibleMonth by remember { mutableStateOf(YearMonth.from(DemoPersonaData.today)) }
 
     when (val current = route) {
         ScheduleRoute.Calendar -> CalendarScheduleScreen(
@@ -707,6 +789,7 @@ private fun ScheduleRowContent(item: ScheduleItem) {
 private fun StressScreen(
     signals: StressSignals,
     analysis: StressAnalysis,
+    recoveryPrediction: RecoveryPrediction,
     loading: Boolean,
     managementSuggestions: List<AiSuggestion>,
     managementLoading: Boolean,
@@ -744,6 +827,7 @@ private fun StressScreen(
                 SummaryCard("최근 수면", signals.sleepHoursLatest.format(1), "시간", Modifier.weight(1f))
                 SummaryCard("평균 수면", signals.sleepHoursAverage.format(1), "${signals.sleepSessionCount}회 기록", Modifier.weight(1f))
             }
+            RecoveryPredictionCard(recoveryPrediction)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Column {
                     Text("관리 제안", fontWeight = FontWeight.Bold)
@@ -762,6 +846,265 @@ private fun StressScreen(
             }
             managementSuggestions.forEach { suggestion ->
                 SuggestionCard(suggestion = suggestion, onClick = { onOpenSuggestion(suggestion) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecoveryPredictionCard(prediction: RecoveryPrediction) {
+    Card(shape = MaterialTheme.shapes.medium) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    Text("회복 위험도", fontWeight = FontWeight.Bold)
+                    Text(
+                        "최근 ${prediction.featureDays}일 시계열 기반 · ${prediction.modelSource}",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Text("${prediction.score}/100", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                PredictionMetric("위험", prediction.level.label, "회복 예측", Modifier.weight(1f))
+                PredictionMetric("우선순위", prediction.priority.label, "코칭 방향", Modifier.weight(1f))
+            }
+            Text(prediction.message, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (prediction.nonEssentialNotificationHold) {
+                Text("비필수 알림 보류 권장", color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.SemiBold)
+            }
+            if (prediction.drivers.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    prediction.drivers.forEach { driver ->
+                        Text("· $driver", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PredictionMetric(title: String, value: String, detail: String, modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+        Text(value, fontWeight = FontWeight.Bold)
+        Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun AdSettingsScreen(
+    profile: AdInterestProfile,
+    candidates: List<PendingAdInterestCandidate>,
+    logs: List<AdDeliveryAttemptLog>,
+    loading: Boolean,
+    onSetEnabled: (Boolean) -> Unit,
+    onSetChatDerived: (Boolean) -> Unit,
+    onRefreshCandidates: () -> Unit,
+    onApproveCandidate: (String) -> Unit,
+    onRejectCandidate: (String) -> Unit,
+    onRemoveInterest: (String) -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier
+) {
+    var showLogs by remember { mutableStateOf(false) }
+    if (showLogs) {
+        AdDeliveryLogScreen(logs = logs, onBack = { showLogs = false }, modifier = modifier)
+        return
+    }
+
+    Screen("광고 설정", "사용자가 승인한 비민감 관심사만 광고 프로필에 저장합니다.", modifier) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Button(onClick = { showLogs = true }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Outlined.Campaign, contentDescription = null)
+                Text("광고 전송 시도 로그 보기", modifier = Modifier.padding(start = 8.dp))
+            }
+            Card(shape = MaterialTheme.shapes.medium) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SettingSwitchRow(
+                        title = "관심사 기반 광고",
+                        detail = "저장된 광고 관심사를 프로모션 선택에 사용할 수 있습니다.",
+                        checked = profile.enabled,
+                        onCheckedChange = onSetEnabled
+                    )
+                    SettingSwitchRow(
+                        title = "AI 대화 기반 후보 제안",
+                        detail = "건강, 수면, 스트레스, 감정, 관계, 재정 맥락은 제외합니다.",
+                        checked = profile.enabled && profile.allowChatDerivedInterests,
+                        enabled = profile.enabled,
+                        onCheckedChange = onSetChatDerived
+                    )
+                    Text(
+                        "AI 대화는 광고 시스템에 직접 전달되지 않고, 사용자가 추가한 관심사 태그만 광고 프로필에 저장됩니다.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+
+            Text("저장된 광고 관심사", fontWeight = FontWeight.Bold)
+            if (profile.interests.isEmpty()) {
+                Text("아직 저장된 관심사가 없습니다.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                profile.interests.forEach { interest ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(interest.label, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (interest.source == "chat_confirmed") "AI 후보를 사용자가 추가함" else "사용자가 직접 추가함",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        IconButton(onClick = { onRemoveInterest(interest.id) }) {
+                            Icon(Icons.Outlined.Delete, contentDescription = "관심사 삭제")
+                        }
+                    }
+                }
+                OutlinedButton(onClick = onClear, modifier = Modifier.fillMaxWidth()) {
+                    Text("광고 관심사 초기화")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("AI 후보", fontWeight = FontWeight.Bold)
+                OutlinedButton(
+                    onClick = onRefreshCandidates,
+                    enabled = profile.enabled && profile.allowChatDerivedInterests && !loading
+                ) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = null)
+                    Text("새로 찾기", modifier = Modifier.padding(start = 6.dp))
+                }
+            }
+            if (loading) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.width(18.dp).height(18.dp), strokeWidth = 2.dp)
+                    Text("후보를 확인하고 있습니다.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (!profile.enabled || !profile.allowChatDerivedInterests) {
+                Text("AI 후보 제안을 사용하려면 두 동의를 모두 켜야 합니다.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else if (candidates.isEmpty() && !loading) {
+                Text("확인할 후보가 없습니다.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            candidates.forEach { candidate ->
+                AdInterestCandidateCard(
+                    candidate = candidate,
+                    onApprove = { onApproveCandidate(candidate.id) },
+                    onReject = { onRejectCandidate(candidate.id) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdDeliveryLogScreen(
+    logs: List<AdDeliveryAttemptLog>,
+    onBack: () -> Unit,
+    modifier: Modifier
+) {
+    val sentCount = logs.count { it.decision == AdDeliveryDecision.Sent }
+    val heldCount = logs.count { it.decision == AdDeliveryDecision.Held }
+    Screen("광고 전송 로그", "LSTM 회복 위험도 기준으로 전송과 보류 이력을 확인합니다.", modifier) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Outlined.Close, contentDescription = null)
+                Text("광고 설정으로 돌아가기", modifier = Modifier.padding(start = 8.dp))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                SummaryCard("시도", "${logs.size}회", "5월 데모 로그", Modifier.weight(1f))
+                SummaryCard("보류", "${heldCount}회", "고스트레스 보호", Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                SummaryCard("전송", "${sentCount}회", "낮은 자극만", Modifier.weight(1f))
+                SummaryCard("LSTM 보류율", "${if (logs.isEmpty()) 0 else heldCount * 100 / logs.size}%", "전송 시도 기준", Modifier.weight(1f))
+            }
+            Text("시도 내역", fontWeight = FontWeight.Bold)
+            logs.sortedByDescending { it.attemptedAt }.forEach { log ->
+                AdDeliveryLogCard(log)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdDeliveryLogCard(log: AdDeliveryAttemptLog) {
+    val held = log.decision == AdDeliveryDecision.Held
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (held) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceVariant
+        ),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(log.campaign, fontWeight = FontWeight.Bold)
+                    Text(log.attemptedAt.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+                AssistChip(onClick = {}, label = { Text(log.decision.label) })
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                PredictionMetric("스트레스", "${log.stressScore}/100", log.recoveryRiskLabel, Modifier.weight(1f))
+                PredictionMetric("모델", log.modelSource, if (held) "광고 보류" else "광고 허용", Modifier.weight(1f))
+            }
+            Text(log.placement, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text(log.reason, fontWeight = if (held) FontWeight.SemiBold else FontWeight.Normal)
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    detail: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold)
+            Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun AdInterestCandidateCard(
+    candidate: PendingAdInterestCandidate,
+    onApprove: () -> Unit,
+    onReject: () -> Unit
+) {
+    Card(shape = MaterialTheme.shapes.medium) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(candidate.label, fontWeight = FontWeight.Bold)
+                Text(candidate.reason, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = onApprove, modifier = Modifier.weight(1f)) {
+                    Text("추가")
+                }
+                OutlinedButton(onClick = onReject, modifier = Modifier.weight(1f)) {
+                    Text("숨기기")
+                }
             }
         }
     }
@@ -839,17 +1182,70 @@ private fun SuggestionCard(suggestion: AiSuggestion, onClick: () -> Unit) {
 @Composable
 private fun ChatBubble(message: ChatMessage) {
     val isUser = message.role == "user"
+    val context = LocalContext.current
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
             containerColor = if (isUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
         )
     ) {
-        Column(Modifier.padding(14.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AssistChip(onClick = {}, label = { Text(if (isUser) "나" else "LifeCoach") })
-            Spacer(Modifier.height(6.dp))
             Text(message.content)
+            message.mapAction?.let { action ->
+                GoogleMapActionCard(
+                    action = action,
+                    onOpen = { openGoogleMaps(context, action.webUrl) }
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun GoogleMapActionCard(action: MapActionCard, onOpen: () -> Unit) {
+    Card(
+        onClick = onOpen,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Outlined.LocationOn, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(action.title, fontWeight = FontWeight.Bold)
+                    Text(action.subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    action.targetTimeLabel?.let { target ->
+                        Text("기준 시간 $target", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                    }
+                    action.durationLabel?.let { duration ->
+                        Text(duration, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                    }
+                    action.recommendedDepartureLabel?.let { departure ->
+                        Text("추천 출발 $departure", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(action.estimateSource ?: "Google Maps", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                Button(onClick = onOpen) {
+                    Icon(Icons.Outlined.LocationOn, contentDescription = null)
+                    Text(action.actionLabel, modifier = Modifier.padding(start = 6.dp))
+                }
+            }
+        }
+    }
+}
+
+private fun openGoogleMaps(context: Context, webUrl: String) {
+    val mapsIntent = Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)).apply {
+        setPackage("com.google.android.apps.maps")
+    }
+    runCatching {
+        context.startActivity(mapsIntent)
+    }.getOrElse {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)))
     }
 }
 

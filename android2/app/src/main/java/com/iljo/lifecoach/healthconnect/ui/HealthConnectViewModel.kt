@@ -40,6 +40,7 @@ class HealthConnectViewModel(application: Application) : AndroidViewModel(applic
     val historyPermission: Set<String> = setOf(HealthConnectCatalog.historyPermission)
 
     init {
+        repository.initializeHealthData()
         refresh()
     }
 
@@ -47,18 +48,18 @@ class HealthConnectViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             _uiState.update { it.copy(loading = true) }
             val availability = repository.availability()
-            val granted = if (availability == HealthConnectAvailability.Available) {
-                repository.grantedPermissions()
-            } else {
-                emptySet()
-            }
             val statuses = repository.loadStatuses()
+            val displayAvailability = if (statuses.any { status -> status.sampleRecords.isNotEmpty() }) {
+                HealthConnectAvailability.Available
+            } else {
+                availability
+            }
             _uiState.update {
                 it.copy(
                     loading = false,
-                    availability = availability,
+                    availability = displayAvailability,
                     statuses = statuses,
-                    grantedPermissionCount = granted.count { permission -> permission in HealthConnectCatalog.permissions }
+                    grantedPermissionCount = statuses.count { status -> status.permissionGranted }
                 )
             }
         }

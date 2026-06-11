@@ -39,6 +39,11 @@ android {
             "OPENAI_MODEL",
             "\"${backendEnv.getProperty("OPENAI_MODEL", "gpt-4o-mini").replace("\\", "\\\\").replace("\"", "\\\"")}\""
         )
+        buildConfigField(
+            "String",
+            "GOOGLE_MAPS_API_KEY",
+            "\"${(backendEnv.getProperty("GOOGLE_MAPS_API_KEY") ?: "").replace("\\", "\\\\").replace("\"", "\\\"")}\""
+        )
     }
 
     buildFeatures {

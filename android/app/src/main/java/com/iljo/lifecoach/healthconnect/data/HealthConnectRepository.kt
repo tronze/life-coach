@@ -7,6 +7,7 @@ import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
+import com.iljo.lifecoach.healthconnect.nativeapp.DemoPersonaData
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -60,7 +61,7 @@ class HealthConnectRepository(private val context: Context) {
         range: Duration
     ): HealthDataStatus {
         return try {
-            val now = Instant.now()
+            val now = DemoPersonaData.nowInstant
             val records = readRecords(reader.recordClass, now.minus(range), now)
                 .take(20)
                 .map { record -> record.toHealthRecordItem(reader.descriptor.label) }
