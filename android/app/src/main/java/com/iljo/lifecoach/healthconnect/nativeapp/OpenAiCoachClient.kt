@@ -110,6 +110,50 @@ class OpenAiCoachClient {
         }
     }
 
+    suspend fun adInterestCandidates(
+        messages: List<ChatMessage>,
+        profile: AdInterestProfile
+    ): List<PendingAdInterestCandidate> {
+        if (!profile.enabled || !profile.allowChatDerivedInterests) return emptyList()
+        if (BuildConfig.OPENAI_API_KEY.isBlank() || messages.count { it.role == "user" } < 1) {
+            return AdInterestPolicy.fallbackCandidates(messages, profile)
+        }
+
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val recentMessages = messages
+                    .takeLast(12)
+                    .filter { it.role == "user" }
+                val payload = JSONArray(
+                    recentMessages.map { message ->
+                        JSONObject()
+                            .put("id", message.id)
+                            .put("content", message.content.take(500))
+                    }
+                )
+                val response = postChat(
+                    system = """
+                        당신은 광고 관심사 후보를 제안하는 필터입니다.
+                        사용자가 명시적으로 광고 개인화와 AI 대화 기반 비민감 관심사 후보 제안을 허용한 상태에서만 호출됩니다.
+                        건강, 수면, 스트레스, 피로, 감정 상태, 관계 문제, 재정, 직장 문제, 정치, 종교, 성적 관심, 질병, 약, 병원, 체중, 다이어트는 제외하세요.
+                        허용 가능한 일반 관심사 후보만 JSON 배열로 반환하세요.
+                        허용 후보 예: 여행, 독서, 요리, 생산성, 언어학습, 사진, 가전, 패션, 게임, 음악, 영화, 운동용품, 문구, 인테리어.
+                        형식: [{"label":"여행","reason":"최근 대화에서 여행 준비 맥락이 확인되었습니다.","confidence":0.7,"sourceMessageIds":[123]}]
+                        모호하면 반환하지 마세요. 원문 대화나 민감 추론은 반환하지 마세요.
+                    """.trimIndent(),
+                    user = """
+                        이미 저장된 광고 관심사: ${JSONArray(profile.interests.map { it.label })}
+                        거절된 후보 ID: ${JSONArray(profile.rejectedCandidates)}
+                        최근 사용자 대화: $payload
+                    """.trimIndent(),
+                    temperature = 0.1
+                )
+                parseAdInterestCandidates(response, messages, profile)
+                    .ifEmpty { AdInterestPolicy.fallbackCandidates(messages, profile) }
+            }.getOrDefault(AdInterestPolicy.fallbackCandidates(messages, profile))
+        }
+    }
+
     private fun postChat(system: String, user: String, temperature: Double): String {
         val payload = JSONObject()
             .put("model", BuildConfig.OPENAI_MODEL)
@@ -143,10 +187,11 @@ class OpenAiCoachClient {
     }
 
     private fun systemPrompt(schedules: List<ScheduleItem>, stress: StressAnalysis?, insight: UserInsight): String {
-        val todayTodos = schedules.filter { it.isOnDate(java.time.LocalDate.now()) }.joinToString { it.title }
+        val todayTodos = schedules.filter { it.isOnDate(DemoPersonaData.today) }.joinToString { it.title }
         return buildString {
             append("당신은 LifeCoach의 코치이자 비서입니다. 일정, 스트레스, 회복을 한국어로 짧고 실용적으로 코칭하세요. ")
             append("앱의 일정 저장은 로컬 기능이므로 저장했다고 단정하지 말고 사용자가 직접 추가하도록 안내하세요. ")
+            append("동선, 경로, 장소 상세, 근처 장소 요청에는 핵심 판단을 짧게 답하고 지도 카드에서 이어 확인할 수 있다고 안내하세요. ")
             append("사용자 인사이트: ${insight.toPromptText()} ")
             if (todayTodos.isNotBlank()) append("오늘 할 일: $todayTodos. ")
             if (stress != null) append("현재 스트레스 분석: ${stress.label}, ${stress.score}/100. ")
@@ -224,8 +269,42 @@ class OpenAiCoachClient {
             interests = json.optJSONArray("interests").toStringList().take(12),
             preferences = json.optJSONArray("preferences").toStringList().take(12),
             avoidances = json.optJSONArray("avoidances").toStringList().take(12),
-            updatedAt = System.currentTimeMillis()
+            updatedAt = DemoPersonaData.nowMillis
         )
+    }
+
+    private fun parseAdInterestCandidates(
+        content: String,
+        messages: List<ChatMessage>,
+        profile: AdInterestProfile
+    ): List<PendingAdInterestCandidate> {
+        val trimmed = content.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val root = runCatching { JSONArray(trimmed) }.getOrElse {
+            runCatching { JSONObject(trimmed).optJSONArray("candidates") ?: JSONArray() }.getOrDefault(JSONArray())
+        }
+        val userMessageIds = messages.filter { it.role == "user" }.map { it.id }.toSet()
+        val existingIds = profile.interests.map { it.id }.toSet()
+        val rejectedIds = profile.rejectedCandidates.toSet()
+        return (0 until root.length()).mapNotNull { index ->
+            val item = root.optJSONObject(index) ?: return@mapNotNull null
+            val label = AdInterestPolicy.normalizeLabel(item.optString("label"))
+            if (!AdInterestPolicy.isAllowed(label)) return@mapNotNull null
+            val id = AdInterestPolicy.stableId(label)
+            if (id.isBlank() || id in existingIds || id in rejectedIds) return@mapNotNull null
+            val sourceMessageIds = item.optJSONArray("sourceMessageIds").toLongList()
+                .filter { it in userMessageIds }
+            if (sourceMessageIds.isEmpty()) return@mapNotNull null
+            PendingAdInterestCandidate(
+                id = id,
+                label = label,
+                reason = item.optString("reason", "최근 대화에서 '$label' 맥락이 확인되었습니다.").take(120),
+                confidence = item.optDouble("confidence", 0.5).coerceIn(0.0, 1.0),
+                sourceMessageIds = sourceMessageIds,
+                createdAt = DemoPersonaData.nowMillis
+            )
+        }
+            .distinctBy { it.id }
+            .take(3)
     }
 
     private fun ScheduleItem.toJson(): JSONObject {
@@ -277,6 +356,11 @@ class OpenAiCoachClient {
         return List(length()) { index -> optString(index) }
             .map { it.trim() }
             .filter { it.isNotBlank() }
+    }
+
+    private fun JSONArray?.toLongList(): List<Long> {
+        if (this == null) return emptyList()
+        return List(length()) { index -> optLong(index) }.filter { it > 0L }
     }
 
     private fun fallbackManagementSuggestions(): List<AiSuggestion> {
